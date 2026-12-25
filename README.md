@@ -55,7 +55,7 @@ On **LongEvoRoleBench** with `Qwen2.5-7B-Instruct` as the backbone. Throughout t
 | 🧩 **Parametric adaptation** | **Ours (parametric)** leads Sem on both short- and long-dialogue panels (3.748 / 3.434) and ties for first on long-dialogue Emb (0.283) at *zero* profile-token overhead. |
 | 🔬 **Effect sizes** | Rankings are interpreted through paired Cohen's *d* rather than *p* alone (per-cell samples reach ~1.6 × 10⁴). Long-dialogue macro *d*: PT vs. NR Sem 0.25 / Emb 0.26; PT vs. ST Sem 0.40 / Emb 0.30; Ours vs. MT-LoRA Char 0.72 / Sem 0.29 / Emb 0.19 (borderline). |
 
-### Headline numbers (long-dialogue, macro-average over 4 corpora × {random, OOD})
+### Headline numbers (long-dialogue, macro-average over 4 corpora; random + OOD pooled within each)
 
 | Block | Method | Char ↑ | Sem ↑ | Emb ↑ |
 |---|---|:---:|:---:|:---:|
@@ -67,7 +67,7 @@ On **LongEvoRoleBench** with `Qwen2.5-7B-Instruct` as the backbone. Throughout t
 | Parametric Adaptation | MT-LoRA                   | 2.269 | 3.428 | 0.283 |
 | Parametric Adaptation | Activation Steering       | 2.381 | 2.350 | 0.249 |
 | Parametric Adaptation | OPPU                      | 2.376 | 3.141 | 0.283 |
-| Parametric Adaptation | P2P                       | 2.396 | 3.410 | 0.276 |
+| Parametric Adaptation | P2P                       | **2.396** | 3.410 | 0.276 |
 | Parametric Adaptation | **Ours (parametric)**     | 2.306 | **3.434** | **0.283** |
 
 > Bold cells mark the best method *within each paradigm block*. See [§ Reproducing the Paper](#-reproducing-the-paper) for the full per-dataset tables.
@@ -165,6 +165,7 @@ $EDITOR .env
 # Option B — keep .env as the public template, override locally (recommended)
 cp .env .env.local
 $EDITOR .env.local         # `.env.local` is git-ignored
+set -a; source .env.local; set +a   # run in every new shell: the scripts only auto-load `.env`
 ```
 
 The three model groups can point to the same OpenAI-compatible endpoint, or to different ones (e.g. a local vLLM server for embeddings):
@@ -231,11 +232,14 @@ Six ablation-chain profile variants are produced under `LongEvoRoleBench/process
 | `m5_dynamic_tree`  | Persona-only evolution across episodes (long-dialogue only).| DT   |
 | `m6_phase_tree`    | **Full PHASE-Tree**: identity + evolved persona + session + moment. | **PT (Ours)** |
 
-The long-dialogue evolution orchestrator (`pipeline_evolve_full`) runs Stage A (evidence accumulation) → Stage B (resistance-gated update) → Stage C (deterministic post-update patches):
+Long-dialogue evolution has three stages. Stage A (evidence accumulation) is a separate pass that must run first; the orchestrator (`pipeline_evolve_full`) then runs Stage B (resistance-gated update) → Stage C (deterministic post-update patches). The LLM audit of core traits is off by default; add `--include_audit` to match the paper setup:
 
 ```bash
-# Full run (LLM evolve + all patches)
-python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends
+# Stage A: extract the per-scene evidence archive (run once, before the orchestrator)
+python -m src.tree_pipeline.extract_evolution_sessions --dataset Friends
+
+# Stages B + C, paper setup (LLM evolve + all patches + core-trait audit)
+python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends --include_audit
 
 # Patches only (skip the slow / expensive LLM evolve step)
 python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends --skip_evolve
@@ -371,7 +375,7 @@ bash evaluation/run_autoreport.sh
 
 ## 🔁 Backbone & Judge Generalization
 
-> Appendix-level robustness checks. Each value is the macro-average over the **4 short** (RAIDEN, CharacterEval, SimsConv, ChatHaruhi) or **4 long** (Friends, The Office, Harry Potter, Star Trek) corpora × {random, OOD}, under the explicit textual-provision comparison — Base / RAG / PAG / CFG / **Ours** (PHASE-Tree). **Bold** = best in row.
+> Appendix-level robustness checks. Each value pools the random and OOD test instances within each corpus, then takes the unweighted mean over the **4 short** (RAIDEN, CharacterEval, SimsConv, ChatHaruhi) or **4 long** (Friends, The Office, Harry Potter, Star Trek) corpora, under the explicit textual-provision comparison — Base / RAG / PAG / CFG / **Ours** (PHASE-Tree). **Bold** = best in row.
 
 ### Across generation backbones
 
@@ -405,7 +409,7 @@ Same protocol, swapping the generation backbone (GPT-4.1 judge, fixed 25% subsam
 
 ### Across judge models
 
-Re-scoring the *same* `Qwen2.5-7B-Instruct` predictions with three LLM-as-Judge backends configured via `.env` (`JUDGE_*`). Absolute scales differ across judges (GLM-5.2 and DeepSeek-V4-Flash are stricter than GPT-4.1), but the ranking is stable — **Ours leads every long-dialogue cell** regardless of judge.
+Re-scoring the *same* `Qwen2.5-7B-Instruct` predictions with three LLM-as-Judge backends configured via `.env` (`JUDGE_*`). Absolute scales differ across judges (relative to GPT-4.1, GLM-5.2 and DeepSeek-V4-Flash both score lower on Sem; on Char, GLM-5.2 scores higher throughout and DeepSeek-V4-Flash scores higher except on CFG), but the ranking is stable — **Ours leads every long-dialogue cell** regardless of judge.
 
 **Character Score (Char ↑)**
 
@@ -451,7 +455,7 @@ GitHub's *Cite this repository* button reads [`CITATION.cff`](CITATION.cff), whi
 
 ## 🙏 Acknowledgements
 
-The hyper-LoRA modulator architecture builds on the P2P codebase \[[Tan et al., 2025](https://arxiv.org/abs/2501.04652)\]. The eight evaluation corpora are derived from prior public releases — RAIDEN, CharacterEval, SimsConv, ChatHaruhi, HPD, the [ConvoKit Friends Corpus](https://convokit.cornell.edu/documentation/friends.html), and public episode transcripts for The Office and Star Trek: TNG — and we thank the original authors and maintainers for making these resources available. The generation backbone (`Qwen2.5-7B-Instruct`) and embedding encoder (`Qwen3-Embedding-4B`) are from the [Qwen team](https://github.com/QwenLM).
+The hyper-LoRA modulator architecture builds on the P2P codebase \[[Tan et al., 2025](https://arxiv.org/abs/2510.16282)\]. The eight evaluation corpora are derived from prior public releases — RAIDEN, CharacterEval, SimsConv, ChatHaruhi, HPD, the [ConvoKit Friends Corpus](https://convokit.cornell.edu/documentation/friends.html), and public episode transcripts for The Office and Star Trek: TNG — and we thank the original authors and maintainers for making these resources available. The generation backbone (`Qwen2.5-7B-Instruct`) and embedding encoder (`Qwen3-Embedding-4B`) are from the [Qwen team](https://github.com/QwenLM).
 
 ---
 

@@ -55,7 +55,7 @@
 | 🧩 **Parametric Adaptation** | **Ours (parametric)** 在零额外 profile-token 开销下，短对话 Sem 3.748 / 长对话 Sem 3.434 双双第一，长对话 Emb 0.283 并列第一。 |
 | 🔬 **效应量** | 排序主要通过 paired Cohen's *d* 解读，而非只看 *p*（单格样本量可达约 1.6 × 10⁴）。长对话宏平均 *d*：PT vs. NR Sem 0.25 / Emb 0.26；PT vs. ST Sem 0.40 / Emb 0.30；Ours vs. MT-LoRA Char 0.72 / Sem 0.29 / Emb 0.19（临界）。 |
 
-### 头号指标（长对话，4 个语料 × {random, OOD} 的宏平均）
+### 头号指标（长对话，4 个语料的宏平均；每个语料内合并 random 与 OOD 样本）
 
 | 范式 | 方法 | Char ↑ | Sem ↑ | Emb ↑ |
 |---|---|:---:|:---:|:---:|
@@ -67,7 +67,7 @@
 | Parametric Adaptation   | MT-LoRA                    | 2.269 | 3.428 | 0.283 |
 | Parametric Adaptation   | Activation Steering        | 2.381 | 2.350 | 0.249 |
 | Parametric Adaptation   | OPPU                       | 2.376 | 3.141 | 0.283 |
-| Parametric Adaptation   | P2P                        | 2.396 | 3.410 | 0.276 |
+| Parametric Adaptation   | P2P                        | **2.396** | 3.410 | 0.276 |
 | Parametric Adaptation   | **Ours (parametric)**      | 2.306 | **3.434** | **0.283** |
 
 > 加粗格子表示在所属范式块内的最佳。完整逐数据集结果见 [§ 复现论文](#-复现论文)。
@@ -165,6 +165,7 @@ $EDITOR .env
 # 方法 B —— 保留 .env 作为公开模板，把真实 key 写到本地副本（推荐）
 cp .env .env.local
 $EDITOR .env.local         # `.env.local` 已被 git-ignore
+set -a; source .env.local; set +a   # 每个新 shell 都要执行：脚本只会自动读取 `.env`
 ```
 
 三组环境变量可以指向同一个 OpenAI-兼容 endpoint，也可以分别配置（例如 OpenAI 跑 judge + 本地 vLLM 跑 embedding）：
@@ -231,11 +232,14 @@ python preprocessing/preprocess_dialogues_friends.py
 | `m5_dynamic_tree`  | 跨剧集演化、但只演化 persona（仅长对话）。                  | DT       |
 | `m6_phase_tree`    | **完整 PHASE-Tree**：identity + 演化 persona + session + moment。 | **PT（本文）** |
 
-长对话的演化编排器（`pipeline_evolve_full`）会顺序执行：Stage A 证据累积 → Stage B 阻力门控更新 → Stage C 确定性后处理 patches：
+长对话演化分三个阶段。Stage A（证据累积）是独立步骤，必须先运行；随后由编排器（`pipeline_evolve_full`）顺序执行 Stage B 阻力门控更新 → Stage C 确定性后处理 patches。核心特质的 LLM 审核（core-trait audit）默认关闭，要与论文设置一致需加 `--include_audit`：
 
 ```bash
-# 全流程（LLM 演化 + 所有 patch）
-python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends
+# Stage A：抽取逐场景证据归档（只需运行一次，须在编排器之前）
+python -m src.tree_pipeline.extract_evolution_sessions --dataset Friends
+
+# Stage B + C，论文设置（LLM 演化 + 所有 patch + 核心特质审核）
+python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends --include_audit
 
 # 只跑 patches（跳过昂贵的 LLM 演化步骤）
 python -m src.tree_pipeline.pipeline_evolve_full --dataset Friends --skip_evolve
@@ -371,7 +375,7 @@ bash evaluation/run_autoreport.sh
 
 ## 🔁 Backbone 与 Judge 泛化性
 
-> 附录级别的鲁棒性验证。每个数值都是在 **4 个短对话**（RAIDEN、CharacterEval、SimsConv、ChatHaruhi）或 **4 个长对话**（Friends、The Office、Harry Potter、Star Trek）语料 × {random, OOD} 上的宏平均，方案为 explicit textual provision 对比——Base / RAG / PAG / CFG / **Ours**（PHASE-Tree）。**加粗** = 该行最佳。
+> 附录级别的鲁棒性验证。每个数值都先在各语料内合并 random 与 OOD 测试样本，再对 **4 个短对话**（RAIDEN、CharacterEval、SimsConv、ChatHaruhi）或 **4 个长对话**（Friends、The Office、Harry Potter、Star Trek）语料取等权平均，方案为 explicit textual provision 对比——Base / RAG / PAG / CFG / **Ours**（PHASE-Tree）。**加粗** = 该行最佳。
 
 ### 跨生成 backbone
 
@@ -405,7 +409,7 @@ bash evaluation/run_autoreport.sh
 
 ### 跨 judge 模型
 
-用三个 LLM-as-Judge 后端（通过 `.env` 的 `JUDGE_*` 配置）对**同一份** `Qwen2.5-7B-Instruct` 预测重新打分。不同 judge 的绝对分数尺度不同（GLM-5.2 与 DeepSeek-V4-Flash 比 GPT-4.1 更严格），但排序稳定——**无论用哪个 judge，Ours 在每一个长对话格子上都领先**。
+用三个 LLM-as-Judge 后端（通过 `.env` 的 `JUDGE_*` 配置）对**同一份** `Qwen2.5-7B-Instruct` 预测重新打分。不同 judge 的绝对分数尺度不同（相对 GPT-4.1，GLM-5.2 与 DeepSeek-V4-Flash 的 Sem 打分都更低；Char 上 GLM-5.2 全部更高，DeepSeek-V4-Flash 除 CFG 外也都更高），但排序稳定——**无论用哪个 judge，Ours 在每一个长对话格子上都领先**。
 
 **Character Score（Char ↑）**
 
@@ -451,7 +455,7 @@ GitHub 页面右侧的 *Cite this repository* 按钮读取的是 [`CITATION.cff`
 
 ## 🙏 致谢
 
-Hyper-LoRA 调制器架构基于 P2P 代码库 \[[Tan et al., 2025](https://arxiv.org/abs/2501.04652)\]。八个评测语料来自此前的公开发布——RAIDEN、CharacterEval、SimsConv、ChatHaruhi、HPD、[ConvoKit Friends Corpus](https://convokit.cornell.edu/documentation/friends.html)、以及 The Office 与 Star Trek: TNG 的公开剧本——感谢原始作者与维护者把这些资源开放出来。生成 backbone（`Qwen2.5-7B-Instruct`）和 embedding 编码器（`Qwen3-Embedding-4B`）来自 [Qwen 团队](https://github.com/QwenLM)。
+Hyper-LoRA 调制器架构基于 P2P 代码库 \[[Tan et al., 2025](https://arxiv.org/abs/2510.16282)\]。八个评测语料来自此前的公开发布——RAIDEN、CharacterEval、SimsConv、ChatHaruhi、HPD、[ConvoKit Friends Corpus](https://convokit.cornell.edu/documentation/friends.html)、以及 The Office 与 Star Trek: TNG 的公开剧本——感谢原始作者与维护者把这些资源开放出来。生成 backbone（`Qwen2.5-7B-Instruct`）和 embedding 编码器（`Qwen3-Embedding-4B`）来自 [Qwen 团队](https://github.com/QwenLM)。
 
 ---
 
